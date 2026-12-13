@@ -5,5 +5,4 @@ altair
 plotly
 openpyxl
 pathlib
-io
 Pillow
