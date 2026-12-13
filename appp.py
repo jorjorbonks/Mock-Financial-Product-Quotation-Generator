@@ -3,6 +3,18 @@ import pandas as pd
 import plotly.express as px
 import numpy as np
 import altair as alt
+from openpyxl import load_workbook
+from openpyxl.utils.dataframe import dataframe_to_rows
+from pathlib import Path
+from io import BytesIO
+from openpyxl.drawing.image import Image as ExcelImage
+
+logo_path = Path(__file__).with_name("Jorjorbonks logo (By ChatGPT).png")
+st.logo(
+    "Jorjorbonks logo (By ChatGPT).png",
+    size="large",          # "small" (20px), "medium" (24px), "large" (32px), or a pixel int
+    icon_image="Jorjorbonks logo (By ChatGPT).png",  # Optional smaller mark when the sidebar is closed/absent
+)
 
 st.write("""
 # Fake Investment Product Quick Quote Generator
@@ -10,7 +22,8 @@ This is a FAKE Product, merely used to test code infrastructure
 """)
 
 st.write("""
-This FAKE product, takes in a fixed amount of money at the start of every month and invests it in your portfolio to help grow your wealth.
+This FAKE product, takes in a fixed amount of money at the start of every month and invests it in a portfolio to help grow your wealth.
+The investment funds will be locked until policy expiry of 5 calendar years after the last premium payment.
 Customers have the option to choose among various investment strategies depending on their own risk apetite and expected returns.
 """)
 
@@ -22,7 +35,7 @@ params = [
     "variance": 0.01},
    {"name": "Pokemon Cards",
     "rate": 0.08,
-    "variance": 0.04},
+    "variance": 0.07},
    {"name": "Limited Edition Shoes",
     "rate": 0.03,
     "variance": 0.03},
@@ -53,14 +66,15 @@ info_dump = {
 with st.expander("View investment Strategy Details"):
     st.table(info_dump, border="horizontal")
 
-prem = st.number_input("Monthly Premium", 0, 4000, step = 100)
-term = st.slider("Premium Term (Years)", 5, 15) * 12
+prem = st.number_input("Monthly Premium (SGD$0-4000)", 0, 4000, step = 100)
+term = st.slider("Premium Term (5-15 Years)  ", 5, 15) * 12
 
 running = st.button("Calculate")
 
 #### Calculation Execute ####
 
 if running:
+    # Set up variables
     assets = ["Gold", "Pokemon Cards", "Shoes", "Poker"]
     investment_names = [
         "Gold",
@@ -77,6 +91,7 @@ if running:
         [item["variance"] for item in params], dtype=float
     )
 
+    # Only applies for poker investment option
     luck_multipliers = {
         "Very Unlucky": -0.5,
         "Unlucky": 0.5,
@@ -87,6 +102,7 @@ if running:
     annual_rates[3] *= luck_multipliers.get(luck, 1.0)
     annual_growth = 1 + annual_rates
 
+    # Charge Rate dependent on length of policy and monthly contribution
     c1_rate = 0.008 if term <= 120 else 0.005
     if prem <= 500:
         c2_rate = 0.005
@@ -108,6 +124,7 @@ if running:
     flat_balances = np.empty((len(months), len(assets)))
     balance = np.zeros(len(assets))
 
+    # Calculates the account value and charges 
     for i, net_premium in enumerate(net_contributions):
         balance = (balance + net_premium) * monthly_growth
         flat_balances[i] = balance
@@ -124,16 +141,20 @@ if running:
     final_value = proj_annual[selected_column].iloc[-1]
     last_year = proj_annual["Year"].iloc[-1]
 
-    proj_annual = proj_annual.round(2).style.format("{:,.0f}")
+    # Display version of df, saved separately to allow future access to proj_annual
+    # Without any complications due to the style.format
+    proj_annual_display = proj_annual.round(2).style.format("{:,.0f}")
 
-    st.dataframe(proj_annual, use_container_width=True, hide_index=True)
+    st.dataframe(proj_annual_display, use_container_width=True, hide_index=True)
     
     col1, col2 = st.columns(2)
     with col1:
         st.metric("Total Invested", f"${prem * term:,.0f}")
     with col2:
         st.metric(f"Projected Returns After {last_year} years", f"${final_value:,.0f}")
-    
+
+    # Highlights the line chart of the selected investment option
+    # The rest are translucent
     dynamic_colors = [
         f"{color}{'FF' if i == selected_idx else '56'}"
         for i, color in enumerate(colors)
@@ -144,7 +165,7 @@ if running:
     with tab1:
         st.subheader(f"{investment_names[selected_idx]} projection")
         st.line_chart(
-            proj_annual,
+            proj_annual_display,
             x="Year",
             y=assets,
             y_label="Projected Value",
@@ -228,12 +249,78 @@ if running:
                 "10th–90th percentile range at each year-end across 5,000 paths."
             )
 
+    proj_annual_xl = proj_annual.merge(proj_annual_vol, on = "Year")
+
+    st.session_state["projection_export"] = {
+        "proj_annual_xl": proj_annual_xl,
+        "inv": inv,
+        "prem": prem,
+        "term": term,
+    }
+
+    st.success("Projections completed!", icon=":material/check_circle:")
+
+saved = st.session_state.get("projection_export")
+
+# Exports data into excel file
+
+if st.button("Export to Illustration Excel File", disabled=saved is None):
+    proj_annual_xl = saved["proj_annual_xl"]
+    inv, prem, term = saved["inv"], saved["prem"], saved["term"]
+
+    template_path = Path(__file__).with_name("Investment_Illustration_Template.xlsx")
+    output_path = template_path.with_name("Investment_Illustration_Test.xlsx")
+
+    wb = load_workbook(template_path)
+    data = wb["Data"]
+
+    for row in data["B10:K50"]:
+        for cell in row:
+            cell.value = None
+
+    data["B6"] = inv
+    data["C6"] = float(prem)
+    data["D6"] = int(term)
+
+    export_rows = proj_annual_xl[["Year", "Monthly Contribution", "Charges",
+                "Gold", "Pokemon Cards", "Shoes", "Poker", "P10", "Median", "P90"]]
+
+    export_columns = [
+        "Year", "Monthly Contribution", "Charges",
+        "Gold", "Pokemon Cards", "Shoes", "Poker", "P10", "Median", "P90"
+    ]
+
+    for row_num, values in enumerate(
+        export_rows[export_columns].itertuples(index=False, name=None),
+        start=10,
+    ):
+        for col_num, value in enumerate(values, start=2):
+            data.cell(row=row_num, column=col_num, value=value)
+
+    # Insert "Company" Logo into excel template
+    # openpyxl messed up the logo that was pasted in the template, so inserting it w/ python
+    logo = ExcelImage(str(logo_path))
+    width = 150
+    logo.height = round(logo.height * width / logo.width)
+    logo.width = width
+    wb["Report"].add_image(logo, "N2")
+
+    # Save the excel workbook
+    buffer = BytesIO()
+    wb.save(buffer)
+    st.session_state["illustration_xlsx"] = buffer.getvalue()
+
+    st.success("Successfully exported! Ready for Download", icon=":material/check_circle:")
 
 
-#expand = st.expander("My label", icon=":material/info:")
-#expand.write("Inside the expander.")
-#pop = st.popover("Button label")
-#pop.checkbox("Show all")
-
+# Downloads the excel workbook
+if "illustration_xlsx" in st.session_state:
+    st.download_button(
+        "Download Excel illustration",
+        data=st.session_state["illustration_xlsx"],
+        file_name="Investment_Illustration.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
 # cd "c:\Users\user\Documents\Python Folder\New folder"
 # py -m streamlit.web.cli run appp.py
+
